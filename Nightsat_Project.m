@@ -1,5 +1,4 @@
 %% AE 6356 - Spacecraft Attitude
-% Final Project AE 6356 Fall 2026
 % Name: Muhammad Sardar
 % Date: December 03, 2026
 % AI tool: Claude Opus 5.5 Medium (Anthropic). AI assistance is acknowledged for where
@@ -200,7 +199,6 @@ fprintf('=============================================\n');
 fprintf('================   PART F   =================\n');
 fprintf('=============================================\n');
 % AI-assisted selection of controller gains and integration step size.
-% Controller design procedure: Lecture 20, slides 15-17.
 kp = 0.08;
 ks = 0.0013;
 epsBL = 0.0001;
@@ -208,8 +206,6 @@ dt = 0.025;
 limit = 0.006;
 
 %% Numerical integration using RK4
-% RK4 method: HW5 Problem 6, solution key Eqs. (87)-(88).
-% Sliding mode torque: Lecture 20
 
 bounds = [0 t_entry t_exit T];
 
@@ -368,7 +364,6 @@ B_I = [Bx;By;Bz];
 b_I = B_I./vecnorm(B_I);
 
 %% Measurement weights
-% Inverse-variance weights and sensor accuracies
 sigma_s = deg2rad(1);
 sigma_b = deg2rad(3);
 sigma_SC = deg2rad(25/3600);
@@ -379,7 +374,7 @@ a2 = 1/sigma_b^2;
 q_hat = nan(4,N_g);
 for kg = 1:N_g
     if sunlit_g(kg)
-        % Sunlit: Davenport's method (Lecture 12, slides 5-9).
+        % Sunlit: Davenport's method
         q_hat(:,kg) = davenport( ...
             s_Bm(:,kg),b_Bm(:,kg),s_I(:,kg),b_I(:,kg),a1,a2);
     elseif night_g(kg)
@@ -392,7 +387,6 @@ for kg = 1:N_g
 end
 
 %% Kinematic attitude estimation error
-% Frobenius-norm error angle
 theta_kin = zeros(1,N_g);
 for kg = 1:N_g
     A_hat = q2dcm(q_hat(:,kg));
@@ -436,10 +430,9 @@ dt_h = t_g(2)-t_g(1);
 q0_h = [0;0;0;1];
 w0_h = zeros(3,1);
 beta0_h = zeros(3,1);
-P0_h = (pi/180)*eye(6); % Initial covariance exactly as specified, project p. 7.
+P0_h = (pi/180)*eye(6);
 
 %% Farrenkopf noise and filter design matrices
-% Gyro noise: HW5 key Eq. (93).
 % R_s and R_n use the stated sensor accuracies and independent noise model.
 sigma_v = deg2rad(0.005);  % ARW [rad/sqrt(s)]
 sigma_u = deg2rad(1e-4);   % RRW [rad/s^(3/2)]
@@ -462,7 +455,7 @@ beta_hat_h = nan(3,N_g);
 theta_MEKF = nan(1,N_g);
 w_true_h = zeros(3,N_g);
 
-% Keep t=0 exactly at the assigned initial conditions, as in HW5 P6.
+% Keep t=0 exactly at the assigned initial conditions.
 % The first external measurement correction occurs at t=1 s.
 q_hat_h(:,1) = q0_h;
 w_hat_h(:,1) = w0_h;
@@ -490,16 +483,6 @@ for kh = 2:N_g
      P_minus = Phi_h*P_plus*Phi_h.'+Q_h;
 
      % 3. External measurements at the current time.
-     % At startup and sensor transitions, large attitude errors may violate
-     % the small-angle approximation used in the MEKF. Reinitialize the
-     % attitude using the kinematic solution from Part (g), while retaining
-     % the gyro bias estimate and propagated bias covariance.
-     % Initialize attitude covariance using local weighted least squares
-     % during sunlight or R_n during eclipse. Set the attitude-bias
-     % cross-covariance to zero. Skip the regular Kalman correction at these
-     % instants to avoid processing the same measurement twice.
-     % No true attitude information is used.
-     if kh==2 || night_g(kh)~=night_g(kh-1)
          q_plus = q_hat(:,kh)/norm(q_hat(:,kh));
          beta_plus = beta_minus;
          if sunlit_g(kh)
@@ -516,7 +499,7 @@ for kh = 2:N_g
          P_plus = blkdiag(C_acq_h,P_minus(4:6,4:6));
      else
          if sunlit_g(kh)
-             % Lecture 14, pp. 9-14: stacked vector innovation and Jacobian.
+             % Stacked vector innovation and Jacobian.
              % Extend the attitude Jacobian with zero gyro-bias columns.
              A_minus = q2dcm(q_minus);
              s_pred = A_minus*s_I(:,kh);
@@ -527,7 +510,7 @@ for kh = 2:N_g
              H_h = [skew(s_pred),zeros(3);skew(b_pred),zeros(3)];
              R_h = R_s;
          else
-             % HW5 P6 key Eqs. (95)-(96): small-angle innovation, sign aligned.
+             % small-angle innovation, sign aligned.
              qm_h = q_BIm(:,kh)/norm(q_BIm(:,kh));
              q_inv_h = [-q_minus(1:3);q_minus(4)];
              dq_m_h = qmult(qm_h,q_inv_h);
@@ -539,20 +522,20 @@ for kh = 2:N_g
              R_h = R_n;
          end
 
-         % 4. Kalman measurement correction: HW5 key Eqs. (97)-(99).
+         % 4. Kalman measurement correction
          S_h = H_h*P_minus*H_h.'+R_h;
          K_h = (P_minus*H_h.')/S_h;
          dx_h = K_h*z_h;
          dtheta_h = dx_h(1:3);
          dbeta_h = dx_h(4:6);
 
-         % 5. Attitude and bias corrections: HW5 key Eqs. (100)-(102).
+         % 5. Attitude and bias corrections
          dq_h = [dtheta_h/2;1];
          q_plus = qmult(dq_h,q_minus);
          q_plus = q_plus/norm(q_plus);
          beta_plus = beta_minus+dbeta_h;
 
-         % Joseph covariance update: HW5 P6 key Eq. (103).
+         % Joseph covariance update
          M_h = I6_h-K_h*H_h;
          P_plus = M_h*P_minus*M_h.'+K_h*R_h*K_h.';
      end
@@ -567,7 +550,7 @@ for kh = 2:N_g
 end
 
 %% Truth and attitude error
-% Evaluation only; not used by the estimator. Revised project, p. 8.
+% Evaluation only; not used by the estimator.
 for kh = 1:N_g
      [~,w_true_h(:,kh)] = goal(t_g(kh),night_g(kh),n,inc);
      F_eval_h = norm(q2dcm(q_hat_h(:,kh))-q2dcm(q_true(:,kh)),'fro');
@@ -648,7 +631,6 @@ title('Part (h) - Estimated Gyro Bias - Muhammad Sardar');
 
 %% Local functions
 function [dx,L,qc]=dynamics(t,X,night,n,inc,J,kp,ks,epsBL)
-    % Lecture 20
     q = X(1:4)/norm(X(1:4));
     w = X(5:7);
     [qc,wc,wdc] = goal(t,night,n,inc);
@@ -747,7 +729,7 @@ function q_est = davenport(b1,b2,r1,r2,a1,a2)
 end
 
 function q_minus = propagate_q(q_plus,w_est,dt)
-    % HW5 P6 key Eqs. (86)-(88), normalized RK4.
+    % normalized RK4.
     Xi = @(q) [q(4)*eye(3)+skew(q(1:3));-q(1:3).'];
     f = @(q) 0.5*Xi(q)*w_est;
     k1 = f(q_plus);
