@@ -321,3 +321,106 @@ for i = 1:3
            axisName{i} '-axis']);
 end
 sgtitle('Part (f) - Muhammad Sardar');
+
+fprintf('=============================================\n');
+fprintf('================   PART G   =================\n');
+fprintf('=============================================\n');
+% Part (f) uses t for the RK4 history. Keep the 1 Hz sensor grid separate.
+data_g = load('partg.mat','t','s_Bm','b_Bm','q_BIm');
+t_g = double(data_g.t(:).');
+s_Bm = data_g.s_Bm;
+b_Bm = data_g.b_Bm;
+q_BIm = data_g.q_BIm;
+N_g = numel(t_g);
+
+% Sensor availability (zero columns indicate unavailable sensors).
+% AI-assisted implementation: identify active sensors on the 1 Hz grid.
+sunlit_g = (vecnorm(s_Bm)>0) & (vecnorm(b_Bm)>0);
+night_g = vecnorm(q_BIm)>0;
+
+%% True attitude trajectory - Parts (b)-(d)
+% Evaluate the existing goal function on the measurement grid, not the RK4 grid.
+% Sensor availability selects the reference attitude branch to align 
+% with the measurement dataset.
+% At t = 3932 s the star camera is still available. Retain analytical n
+% and T from Part (a). This affects reference evaluation, not estimation.
+q_true = zeros(4,N_g);
+for kg = 1:N_g
+    q_true(:,kg) = goal(t_g(kg),night_g(kg),n,inc);
+end
+
+%% Inertial reference vectors
+s_I = repmat([1;0;0],1,N_g);
+
+% Evaluate Part (a) position equations at the sensor measurement times.
+theta_g = n*t_g;
+x_g = r*cos(theta_g);
+y_g = r*cos(inc).*sin(theta_g);
+z_g = r*sin(inc).*sin(theta_g);
+
+% Ideal untilted magnetic dipole
+B0 = 30000;
+den_g = (r/Re)^5;
+Bx = -3*B0*(x_g/Re).*(z_g/Re)/den_g;
+By = -3*B0*(y_g/Re).*(z_g/Re)/den_g;
+Bz = -B0*(3*(z_g/Re).^2-(r/Re)^2)/den_g;
+B_I = [Bx;By;Bz];
+b_I = B_I./vecnorm(B_I);
+
+%% Measurement weights
+% Inverse-variance weights and sensor accuracies
+sigma_s = deg2rad(1);
+sigma_b = deg2rad(3);
+sigma_SC = deg2rad(25/3600);
+a1 = 1/sigma_s^2;
+a2 = 1/sigma_b^2;
+
+%% Kinematic attitude estimation
+q_hat = nan(4,N_g);
+for kg = 1:N_g
+    if sunlit_g(kg)
+        % Sunlit: Davenport's method (Lecture 12, slides 5-9).
+        q_hat(:,kg) = davenport( ...
+            s_Bm(:,kg),b_Bm(:,kg),s_I(:,kg),b_I(:,kg),a1,a2);
+    elseif night_g(kg)
+        % Eclipse: direct star camera quaternion
+        q_hat(:,kg) = q_BIm(:,kg)/norm(q_BIm(:,kg));
+        if q_hat(4,kg)<0
+            q_hat(:,kg) = -q_hat(:,kg);
+        end
+    end
+end
+
+%% Kinematic attitude estimation error
+% Frobenius-norm error angle
+theta_kin = zeros(1,N_g);
+for kg = 1:N_g
+    A_hat = q2dcm(q_hat(:,kg));
+    A_true = q2dcm(q_true(:,kg));
+    F_g = norm(A_hat-A_true,'fro');
+    theta_kin(kg) = 2*asind(min(1,F_g/sqrt(8)));
+end
+
+%% Required attitude estimation error plot
+figure('Color','w','Position',[100 100 1000 700]);
+% Upper panel: Linear vertical axis
+subplot(2,1,1);
+plot(t_g,theta_kin,'LineWidth',1.5);
+grid on;
+xlim([0 t_g(end)]);
+xlabel('Time [s]');
+ylabel('Error [deg]');
+xline(t_entry,'--k','LineWidth',1.5);
+xline(t_exit,'--k','LineWidth',1.5);
+title('Kinematic Attitude Estimation Error');
+% Lower panel: Logarithmic vertical axis (still in degrees)
+subplot(2,1,2);
+semilogy(t_g,theta_kin,'LineWidth',1.5);
+grid on;
+xlim([0 t_g(end)]);
+xlabel('Time [s]');
+ylabel('Error [deg]');
+xline(t_entry,'--k','LineWidth',1.5);
+xline(t_exit,'--k','LineWidth',1.5);
+title('Kinematic Attitude Estimation Error (Log Scale)');
+sgtitle('Part (g) - Muhammad Sardar');
