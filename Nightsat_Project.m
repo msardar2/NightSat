@@ -424,3 +424,342 @@ xline(t_entry,'--k','LineWidth',1.5);
 xline(t_exit,'--k','LineWidth',1.5);
 title('Kinematic Attitude Estimation Error (Log Scale)');
 sgtitle('Part (g) - Muhammad Sardar');
+
+fprintf('=============================================\n');
+fprintf('================   PART H   =================\n');
+fprintf('=============================================\n');
+%% Load gyroscope data and initialize MEKF
+data_h = load('parth.mat','w_Bm');
+w_Bm = double(data_h.w_Bm);
+dt_h = t_g(2)-t_g(1);
+
+q0_h = [0;0;0;1];
+w0_h = zeros(3,1);
+beta0_h = zeros(3,1);
+P0_h = (pi/180)*eye(6); % Initial covariance exactly as specified, project p. 7.
+
+%% Farrenkopf noise and filter design matrices
+% Gyro noise: HW5 key Eq. (93).
+% R_s and R_n use the stated sensor accuracies and independent noise model.
+sigma_v = deg2rad(0.005);  % ARW [rad/sqrt(s)]
+sigma_u = deg2rad(1e-4);   % RRW [rad/s^(3/2)]
+Qtt_h = (sigma_v^2*dt_h+sigma_u^2*dt_h^3/3)*eye(3);
+Qtb_h = -0.5*sigma_u^2*dt_h^2*eye(3);
+Qbb_h = sigma_u^2*dt_h*eye(3);
+Q_h = [Qtt_h,Qtb_h;Qtb_h.',Qbb_h]; % HW5 Key Eq. (93), small-step approx.
+R_s = blkdiag(sigma_s^2*eye(3),sigma_b^2*eye(3));
+R_n = sigma_SC^2*eye(3);
+fprintf('Sunlit measurement covariance R_s:\n');
+disp(R_s);
+fprintf('Eclipse measurement covariance R_n:\n');
+disp(R_n);
+fprintf('Discrete process covariance Q_h:\n');
+disp(Q_h);
+%% Preallocate estimation histories
+q_hat_h = nan(4,N_g);
+w_hat_h = nan(3,N_g);
+beta_hat_h = nan(3,N_g);
+theta_MEKF = nan(1,N_g);
+w_true_h = zeros(3,N_g);
+
+% Keep t=0 exactly at the assigned initial conditions, as in HW5 P6.
+% The first external measurement correction occurs at t=1 s.
+q_hat_h(:,1) = q0_h;
+w_hat_h(:,1) = w0_h;
+beta_hat_h(:,1) = beta0_h;
+q_plus = q0_h;
+beta_plus = beta0_h;
+P_plus = P0_h;
+I6_h = eye(6);
+
+% The commanded profile has instantaneous attitude jumps not represented
+% by the sampled gyros. Use measurement-only acquisition at t=1 s and
+% sensor switches. The acquisition uses external measurements only.
+
+%% Full-orbit kinematic MEKF
+for kh = 2:N_g
+     % 1. Nominal state propagation using previous gyro sample.
+     % HW5 Problem 6, solution key Eqs. (86)-(89).
+     w_est = w_Bm(:,kh-1)-beta_plus;
+     q_minus = propagate_q(q_plus,w_est,dt_h);
+     beta_minus = beta_plus;
+
+     % 2. Error covariance propagation: HW5 P6(a), key Eqs. (90), (94).
+     F_h = [-skew(w_est),-eye(3);zeros(3),zeros(3)];
+     Phi_h = expm(F_h*dt_h);
+     P_minus = Phi_h*P_plus*Phi_h.'+Q_h;
+
+     % 3. External measurements at the current time.
+     % At startup and sensor transitions, large attitude errors may violate
+     % the small-angle approximation used in the MEKF. Reinitialize the
+     % attitude using the kinematic solution from Part (g), while retaining
+     % the gyro bias estimate and propagated bias covariance.
+     % Initialize attitude covariance using local weighted least squares
+     % during sunlight or R_n during eclipse. Set the attitude-bias
+     % cross-covariance to zero. Skip the regular Kalman correction at these
+     % instants to avoid processing the same measurement twice.
+     % No true attitude information is used.
+     if kh==2 || night_g(kh)~=night_g(kh-1)
+         q_plus = q_hat(:,kh)/norm(q_hat(:,kh));
+         beta_plus = beta_minus;
+         if sunlit_g(kh)
+             A_acq_h = q2dcm(q_plus);
+             H_acq_h = [skew(A_acq_h*s_I(:,kh));
+                        skew(A_acq_h*b_I(:,kh))];
+             % AI-assisted local weighted least-squares covariance:
+             % C_a = inv(H_a' * inv(R_s) * H_a), assuming full column rank
+             % and a valid local linearized vector measurement model.
+             C_acq_h = (H_acq_h.'*(R_s\H_acq_h))\eye(3);
+         else
+             C_acq_h = R_n;
+         end
+         P_plus = blkdiag(C_acq_h,P_minus(4:6,4:6));
+     else
+         if sunlit_g(kh)
+             % Lecture 14, pp. 9-14: stacked vector innovation and Jacobian.
+             % Extend the attitude Jacobian with zero gyro-bias columns.
+             A_minus = q2dcm(q_minus);
+             s_pred = A_minus*s_I(:,kh);
+             b_pred = A_minus*b_I(:,kh);
+             s_meas = s_Bm(:,kh)/norm(s_Bm(:,kh));
+             b_meas = b_Bm(:,kh)/norm(b_Bm(:,kh));
+             z_h = [s_meas-s_pred;b_meas-b_pred];
+             H_h = [skew(s_pred),zeros(3);skew(b_pred),zeros(3)];
+             R_h = R_s;
+         else
+             % HW5 P6 key Eqs. (95)-(96): small-angle innovation, sign aligned.
+             qm_h = q_BIm(:,kh)/norm(q_BIm(:,kh));
+             q_inv_h = [-q_minus(1:3);q_minus(4)];
+             dq_m_h = qmult(qm_h,q_inv_h);
+             if dq_m_h(4)<0
+                 dq_m_h = -dq_m_h;
+             end
+             z_h = 2*dq_m_h(1:3);
+             H_h = [eye(3),zeros(3)];
+             R_h = R_n;
+         end
+
+         % 4. Kalman measurement correction: HW5 key Eqs. (97)-(99).
+         S_h = H_h*P_minus*H_h.'+R_h;
+         K_h = (P_minus*H_h.')/S_h;
+         dx_h = K_h*z_h;
+         dtheta_h = dx_h(1:3);
+         dbeta_h = dx_h(4:6);
+
+         % 5. Attitude and bias corrections: HW5 key Eqs. (100)-(102).
+         dq_h = [dtheta_h/2;1];
+         q_plus = qmult(dq_h,q_minus);
+         q_plus = q_plus/norm(q_plus);
+         beta_plus = beta_minus+dbeta_h;
+
+         % Joseph covariance update: HW5 P6 key Eq. (103).
+         M_h = I6_h-K_h*H_h;
+         P_plus = M_h*P_minus*M_h.'+K_h*R_h*K_h.';
+     end
+
+     % Sign continuity for quaternion-component plots (same attitude).
+     if dot(q_plus,q_hat_h(:,kh-1))<0
+         q_plus = -q_plus;
+     end
+     q_hat_h(:,kh) = q_plus;
+     beta_hat_h(:,kh) = beta_plus;
+     w_hat_h(:,kh) = w_Bm(:,kh)-beta_plus;
+end
+
+%% Truth and attitude error
+% Evaluation only; not used by the estimator. Revised project, p. 8.
+for kh = 1:N_g
+     [~,w_true_h(:,kh)] = goal(t_g(kh),night_g(kh),n,inc);
+     F_eval_h = norm(q2dcm(q_hat_h(:,kh))-q2dcm(q_true(:,kh)),'fro');
+     theta_MEKF(kh) = 2*asind(min(1,F_eval_h/sqrt(8)));
+end
+
+%% Figure 1: Four estimated quaternion components
+figure('Color','w','Position',[100 100 1000 650]);
+plot(t_g,q_hat_h.','LineWidth',1.3);
+grid on;
+hold on;
+xline(t_entry,'--k','HandleVisibility','off','LineWidth',1.5);
+xline(t_exit,'--k','HandleVisibility','off','LineWidth',1.5);
+xlim([0 t_g(end)]);
+ylim([-1.05 1.05]);
+xlabel('Time [s]');
+ylabel('Quaternion components');
+legend('q_1','q_2','q_3','q_4','Location','best');
+title('Part (h) - Estimated Quaternion - Muhammad Sardar');
+
+%% Figure 2: Attitude estimation error, full scale and log detail
+figure('Color','w','Position',[100 100 1000 700]);
+subplot(2,1,1);
+plot(t_g,theta_MEKF,'LineWidth',1.3);
+grid on;
+xline(t_entry,'--k');
+xline(t_exit,'--k');
+% Full-orbit scale includes the specified initial attitude error.
+xlim([0 t_g(end)]);
+
+xlabel('Time [s]');
+ylabel('Error [deg]');
+title('MEKF Attitude Estimation Error');
+subplot(2,1,2);
+semilogy(t_g,theta_MEKF,'LineWidth',1.3);
+grid on;
+xline(t_entry,'--k','LineWidth',1.5);
+xline(t_exit,'--k','LineWidth',1.5);
+xlim([0 t_g(end)]);
+xlabel('Time [s]');
+ylabel('Error [deg]');
+title('Logarithmic scale');
+sgtitle('Part (h) - MEKF Attitude Error - Muhammad Sardar');
+
+%% Figure 3: Estimated and true body rates (steady-state vertical zoom)
+figure('Color','w','Position',[100 100 1000 800]);
+axis_h = {'x','y','z'};
+rate_limits_h = [-0.0015 0.0015; 0.0005 0.0015; -0.0005 0.0015];
+for ih=1:3
+     subplot(3,1,ih);
+     plot(t_g,w_hat_h(ih,:),'b','LineWidth',1.1);
+     hold on;
+     plot(t_g,w_true_h(ih,:),'r-','LineWidth',1.9);
+     xline(t_entry,'--k','HandleVisibility','off','LineWidth',1.5);
+     xline(t_exit,'--k','HandleVisibility','off','LineWidth',1.5);
+     grid on;
+     xlim([0 t_g(end)]);
+     ylim(rate_limits_h(ih,:));
+     xlabel('Time [s]');
+     ylabel('Rate [rad/s]');
+     title(['Body rate, ',axis_h{ih},'-axis (steady-state zoom)']);
+     legend('Estimated','True','Location','best');
+end
+sgtitle('Part (h) - Angular Velocity - Muhammad Sardar');
+
+%% Figure 4: Estimated gyro biases
+figure('Color','w','Position',[100 100 1000 650]);
+plot(t_g,rad2deg(beta_hat_h).','LineWidth',1.3);
+grid on;
+hold on;
+xline(t_entry,'--k','HandleVisibility','off','LineWidth',1.5);
+xline(t_exit,'--k','HandleVisibility','off','LineWidth',1.5);
+xlim([0 t_g(end)]);
+xlabel('Time [s]');
+ylabel('Gyro bias [deg/s]');
+legend('\beta_x','\beta_y','\beta_z','Location','best');
+title('Part (h) - Estimated Gyro Bias - Muhammad Sardar');
+
+%% Local functions
+function [dx,L,qc]=dynamics(t,X,night,n,inc,J,kp,ks,epsBL)
+    % Lecture 20
+    q = X(1:4)/norm(X(1:4));
+    w = X(5:7);
+    [qc,wc,wdc] = goal(t,night,n,inc);
+
+    % Error quaternion: dq = q (course product) inverse(qc).
+    vc = qc(1:3);
+    Xi = [qc(4)*eye(3)+skew(vc); -vc.'];
+    dq = [Xi.'*q; qc.'*q]; % quaternion error
+
+    sig = 1;
+    if dq(4)<0
+        sig = -1;
+    end
+    v = dq(1:3);
+
+    s = w-wc+kp*sig*v; %s is the raw surface
+    sbar = max(-1,min(1,s/epsBL)); % saturated surface, sat(s/epsilon)
+
+    % Equivalent torque
+    Le = J*(kp/2*(abs(dq(4))*(wc-w)-sig*cross(v,wc+w)) ...
+        +wdc)+cross(w,J*w);
+
+    % Switching correction (G = ks*I inside the inertia factor).
+    L = Le - J*(ks*sbar);
+
+    % No clipping of commanded torque.
+    wdot = J\(L-cross(w,J*w));
+    qv = q(1:3);
+    Xi_actual = [q(4)*eye(3)+skew(qv);
+                 -qv.'];
+    qdot = 0.5*Xi_actual*w;
+    dx=[qdot;wdot];
+end
+
+function [qc,wc,wdc] = goal(t,night,n,inc)
+    th = n*t;
+    s = sin(th/2);
+    c = cos(th/2);
+
+    %% Sunlit commanded trajectory
+    qc = [s;s;-c;c]/sqrt(2);
+    wc = [0;n;0];
+    wdc = zeros(3,1);
+
+    %% Night-side commanded trajectory
+    if night
+        a = sin(inc/2);
+        b = cos(inc/2);
+        % ECI to RTN quaternion
+        qNI = [-b*s;b*c;a*c;a*s];
+        % RTN to body quaternion
+        qBN = [s;s;-c;c]/sqrt(2);
+        % ECI to body quaternion
+        qc = qmult(qBN,qNI);
+        % Commanded angular velocity
+        wc = [n*sin(th); n; -n*cos(th)];
+        % Commanded angular acceleration
+        wdc = [n^2*cos(th); 0; n^2*sin(th)];
+    end
+end
+
+function q = qmult(p,r)
+    q = [p(4)*r(1:3) + r(4)*p(1:3) - cross(p(1:3),r(1:3));
+        p(4)*r(4) - dot(p(1:3),r(1:3))];
+end
+
+function S=skew(v)
+    S = [0 -v(3) v(2); v(3) 0 -v(1); -v(2) v(1) 0];
+end
+
+function A = q2dcm(q)
+    q = q/norm(q);
+    v = q(1:3);
+    s = q(4);
+    V = [0     -v(3)   v(2);
+         v(3)   0     -v(1);
+        -v(2)   v(1)   0];
+    A = (s^2-dot(v,v))*eye(3) ...
+        + 2*(v*v.') - 2*s*V;
+end
+
+function q_est = davenport(b1,b2,r1,r2,a1,a2)
+    % Implementation of Davenport's method from Lecture 12.
+    b1 = b1/norm(b1);
+    b2 = b2/norm(b2);
+    B = a1*b1*r1.'+a2*b2*r2.';
+    trB = trace(B);
+    z = [B(2,3)-B(3,2);B(3,1)-B(1,3);B(1,2)-B(2,1)];
+    K = [B+B.'-trB*eye(3),z;z.',trB];
+    [V,D] = eig(K);
+    [~,idx] = max(diag(D));
+    q_est = V(:,idx)/norm(V(:,idx));
+    if q_est(4)<0
+        q_est = -q_est;
+    end
+end
+
+function q_minus = propagate_q(q_plus,w_est,dt)
+    % HW5 P6 key Eqs. (86)-(88), normalized RK4.
+    Xi = @(q) [q(4)*eye(3)+skew(q(1:3));-q(1:3).'];
+    f = @(q) 0.5*Xi(q)*w_est;
+    k1 = f(q_plus);
+    qa = q_plus+0.5*dt*k1;
+    qa = qa/norm(qa);
+    k2 = f(qa);
+    qb = q_plus+0.5*dt*k2;
+    qb = qb/norm(qb);
+    k3 = f(qb);
+    qd = q_plus+dt*k3;
+    qd = qd/norm(qd);
+    k4 = f(qd);
+    q_minus = q_plus+dt*(k1+2*k2+2*k3+k4)/6;
+    q_minus = q_minus/norm(q_minus);
+end
